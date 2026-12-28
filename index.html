@@ -59,7 +59,8 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
 
 <div class="wrap" id="app" style="display:none">
   <div class="flex">
-    <h1>AmneziaWG сервер</h1>
+    <h1>AmneziaWG</h1>
+    <select id="nodeSel" onchange="switchNode()" style="background:#0d1117;border:1px solid var(--brd);border-radius:6px;color:var(--fg);padding:6px 8px;font-size:13px"></select>
     <span class="badge b-off" id="srvEndpoint"></span>
     <div class="spacer"></div>
     <button class="ghost sm" onclick="changePassword()">Сменить пароль</button>
@@ -99,6 +100,23 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
   </div>
 
   <div class="card">
+    <h2>Ноды (серверы)</h2>
+    <div id="nodesList"></div>
+    <div class="flex" style="margin-top:10px">
+      <input id="nodeId" placeholder="id: fr1" style="width:90px" title="короткое имя ноды">
+      <input id="nodeTitle" placeholder="Название (опц.)" style="width:150px">
+      <input id="nodeSSH" placeholder="SSH: [user@]host[:port] (пусто = локально)" style="flex:1;min-width:200px">
+      <input id="nodeContainer" placeholder="Контейнер (опц.)" style="width:150px">
+      <button onclick="addNode()">Добавить ноду</button>
+    </div>
+    <div class="dim" style="font-size:12px;margin-top:6px">
+      Для удалённой ноды авторизуй ключ панели на ней:
+      <span class="mono" id="sshPub" style="word-break:break-all"></span>
+      <button class="ghost sm" onclick="copyText(document.getElementById('sshPub').textContent)">копировать</button>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Журнал действий</h2>
     <div id="log"></div>
   </div>
@@ -118,6 +136,43 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
 
 <script>
 var T=null;
+function curNode(){return localStorage.getItem('awgadm_node')||'local'}
+function np(){return 'node='+encodeURIComponent(curNode())}
+function switchNode(){localStorage.setItem('awgadm_node',document.getElementById('nodeSel').value);refresh()}
+function loadNodes(){
+  return fetch('/api/nodes').then(function(r){return r.json()}).then(function(d){
+    var sel=document.getElementById('nodeSel');
+    var cur=curNode();
+    sel.innerHTML='';
+    (d.nodes||[]).forEach(function(n){
+      var o=document.createElement('option');
+      o.value=n.id;o.textContent=(n.title||n.id)+' ('+n.id+')';
+      sel.appendChild(o);
+    });
+    if(![].slice.call(sel.options).some(function(o){return o.value===cur})){cur=sel.options.length?sel.options[0].value:'local';localStorage.setItem('awgadm_node',cur)}
+    sel.value=cur;
+    document.getElementById('sshPub').textContent=d.sshpubkey||'';
+    var nl=document.getElementById('nodesList');
+    nl.innerHTML=(d.nodes||[]).map(function(n){
+      return '<div class="rowline flex"><span><b>'+esc(n.id)+'</b> — '+esc(n.title||'')+
+        ' <span class="dim mono" style="font-size:12px">'+(n.ssh?esc(n.ssh):'local')+(n.mode?' · '+esc(n.mode)+(n.container?' '+esc(n.container):''):'')+(n.endpoint?' · '+esc(n.endpoint):'')+'</span></span>'+
+        '<div class="spacer"></div>'+
+        (n.id!=='local'?'<button class="danger sm" onclick="delNode(\''+esc(n.id)+'\')">удалить</button>':'<span class="dim" style="font-size:12px">основная</span>')+
+        '</div>';
+    }).join('');
+  }).catch(function(){})
+}
+function addNode(){
+  var body='id='+encodeURIComponent(document.getElementById('nodeId').value.trim())+
+    '&title='+encodeURIComponent(document.getElementById('nodeTitle').value.trim())+
+    '&ssh='+encodeURIComponent(document.getElementById('nodeSSH').value.trim())+
+    '&container='+encodeURIComponent(document.getElementById('nodeContainer').value.trim());
+  api('/api/nodes/add',body).then(function(){['nodeId','nodeTitle','nodeSSH','nodeContainer'].forEach(function(i){document.getElementById(i).value=''});toast('Нода добавлена');loadNodes().then(refresh)}).catch(function(e){toast(e.message,1)})
+}
+function delNode(id){
+  if(!confirm('Удалить ноду «'+id+'»? Её база клиентов и бэкапы будут стёрты.'))return;
+  api('/api/nodes/del','id='+encodeURIComponent(id)).then(function(){toast('Нода удалена');if(curNode()===id)localStorage.setItem('awgadm_node','local');loadNodes().then(refresh)}).catch(function(e){toast(e.message,1)})
+}
 function toast(msg,err){var t=document.getElementById('toast');t.textContent=msg;t.style.borderColor=err?'var(--bad)':'var(--brd)';t.style.display='block';clearTimeout(T);T=setTimeout(function(){t.style.display='none'},5000)}
 function esc(s){return (s||'').replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function fmtBytes(n){if(!n||n<=0)return'—';var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]}
@@ -129,9 +184,9 @@ function doLogin(){
 }
 function logout(){fetch('/api/logout',{method:'POST'}).finally(function(){location.reload()})}
 
-function startPoll(){refresh();setInterval(refresh,5000)}
+function startPoll(){loadNodes().then(refresh);setInterval(refresh,5000);setInterval(loadNodes,30000)}
 function refresh(){
-  fetch('/api/status').then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
+  fetch('/api/status?'+np()).then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
 }
 
 function render(s){
@@ -167,7 +222,7 @@ function render(s){
 function kv(k,v){return'<div class="kv"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>'}
 
 function api(path,body){
-  return fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body}).then(function(r){
+  return fetch(path+(path.indexOf('?')>=0?'&':'?')+np(),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body}).then(function(r){
     return r.json().then(function(j){
       if(!r.ok){throw new Error(j.error||r.status)}
       return j;
@@ -196,7 +251,7 @@ function addClient(){
 }
 var lastConfig=null,lastName='';
 function showConfig(pub){
-  fetch('/api/config?pubkey='+encodeURIComponent(pub)).then(function(r){
+  fetch('/api/config?'+np()+'&pubkey='+encodeURIComponent(pub)).then(function(r){
     if(!r.ok)return r.json().then(function(j){throw new Error(j.error)});
     return r.text();
   }).then(function(txt){
@@ -219,7 +274,7 @@ function addBatch(){
   if(!p||n<1){toast('Укажи префикс и количество',1);return}
   var body='prefix='+encodeURIComponent(p)+'&count='+n;
   if(document.getElementById('batchDisabled').checked)body+='&disabled=1';
-  fetch('/api/addbatch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
+  fetch('/api/addbatch?' + np(),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
   .then(function(r){if(!r.ok)return r.json().then(function(j){throw new Error(j.error||r.status)});return r.blob()})
   .then(function(b){
     var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='awg-clients-'+p+'.zip';a.click();
@@ -247,7 +302,7 @@ function changePassword(){
   api('/api/password','old='+encodeURIComponent(old)+'&new='+encodeURIComponent(nw)).then(function(){toast('Пароль изменён')}).catch(function(e){toast(e.message,1)})
 }
 
-fetch('/api/status').then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}});
+fetch('/api/status?'+np()).then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}});
 </script>
 </body>
 </html>
