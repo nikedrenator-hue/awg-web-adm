@@ -64,7 +64,7 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
     <span class="badge b-off" id="srvEndpoint"></span>
     <div class="spacer"></div>
     <button class="ghost sm" onclick="changePassword()">Сменить пароль</button>
-    <button class="ghost sm" onclick="window.location='/api/backup'">Бэкап</button>
+    <button class="ghost sm" onclick="window.location='api/backup'">Бэкап</button>
     <button class="ghost sm" onclick="logout()">Выйти</button>
   </div>
 
@@ -134,13 +134,14 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
 
 <div id="toast"></div>
 
+<script src="qrcode.js"></script>
 <script>
 var T=null;
 function curNode(){return localStorage.getItem('awgadm_node')||'local'}
 function np(){return 'node='+encodeURIComponent(curNode())}
 function switchNode(){localStorage.setItem('awgadm_node',document.getElementById('nodeSel').value);refresh()}
 function loadNodes(){
-  return fetch('/api/nodes').then(function(r){return r.json()}).then(function(d){
+  return fetch('api/nodes').then(function(r){return r.json()}).then(function(d){
     var sel=document.getElementById('nodeSel');
     var cur=curNode();
     sel.innerHTML='';
@@ -179,14 +180,14 @@ function fmtBytes(n){if(!n||n<=0)return'—';var u=['B','KiB','MiB','GiB','TiB']
 function fmtAge(ts){if(!ts||ts<=0)return'—';if(ts===-1)return'—';var s=Math.max(0,(Date.now()/1000-ts)|0);if(s<60)return s+' сек назад';if(s<3600)return((s/60)|0)+' мин назад';if(s<86400)return((s/3600)|0)+' ч назад';return((s/86400)|0)+' дн назад'}
 
 function doLogin(){
-  fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(document.getElementById('pw').value)})
+  fetch('api/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(document.getElementById('pw').value)})
   .then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}else{document.getElementById('loginmsg').textContent='Неверный пароль';document.getElementById('loginmsg').style.color='var(--bad)'}})
 }
-function logout(){fetch('/api/logout',{method:'POST'}).finally(function(){location.reload()})}
+function logout(){fetch('api/logout',{method:'POST'}).finally(function(){location.reload()})}
 
 function startPoll(){loadNodes().then(refresh);setInterval(refresh,5000);setInterval(loadNodes,30000)}
 function refresh(){
-  fetch('/api/status?'+np()).then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
+  fetch('api/status?'+np()).then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
 }
 
 function render(s){
@@ -222,6 +223,7 @@ function render(s){
 function kv(k,v){return'<div class="kv"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>'}
 
 function api(path,body){
+  path=path.replace(/^\//,'');
   return fetch(path+(path.indexOf('?')>=0?'&':'?')+np(),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body}).then(function(r){
     return r.json().then(function(j){
       if(!r.ok){throw new Error(j.error||r.status)}
@@ -236,6 +238,19 @@ function copyText(t){
 function openModal(title,bodyHTML){document.getElementById('mTitle').textContent=title;document.getElementById('mBody').innerHTML=bodyHTML;document.getElementById('modal').style.display='flex'}
 function closeModal(){document.getElementById('modal').style.display='none'}
 
+function renderQR(el,text){
+  el.innerHTML='';
+  if(!text)return;
+  try{ new QRCode(el,{text:text,width:190,height:190,correctLevel:QRCode.CorrectLevel.M}); }
+  catch(e){ el.innerHTML='<span class="dim">QR недоступен</span>'; }
+}
+function vpnRow(vpn){
+  if(!vpn)return'';
+  return '<div class="flex" style="margin-top:10px"><input readonly id="vpnLink" class="mono" style="flex:1;font-size:12px" value="'+esc(vpn)+'" onclick="this.select()">'+
+    '<button class="ghost sm" onclick="copyText(document.getElementById(\'vpnLink\').value)">копировать vpn://</button></div>'+
+    '<div class="dim" style="font-size:12px;margin-top:4px">Открой ссылку на устройстве с приложением Amnezia — профиль добавится сам, или сканируй QR ниже.</div>'+
+    '<div id="qrBox" style="background:#fff;padding:8px;border-radius:8px;display:inline-block;margin-top:8px"></div>';
+}
 function addClient(){
   var n=document.getElementById('newName').value.trim();
   if(!n){toast('Введите имя клиента',1);return}
@@ -243,22 +258,27 @@ function addClient(){
     document.getElementById('newName').value='';
     refresh();
     openModal('Клиент «'+n+'» создан — конфиг для импорта в AmneziaWG',
-      '<p class="dim" style="margin-top:0">Сохраните конфиг в файл <b>awg-client.conf</b> и импортируйте в приложение AmneziaWG (или awg-quick). Приватный ключ показывается один раз, но конфиг можно скачать позже из таблицы клиентов.</p>'+
+      '<p class="dim" style="margin-top:0">Сохрани конфиг в файл <b>awg-client.conf</b> и импортируй в приложение AmneziaWG (или awg-quick). Конфиг можно скачать позже из таблицы клиентов.</p>'+
       '<textarea readonly id="cfgText">'+esc(j.config)+'</textarea>'+
+      vpnRow(j.vpn)+
       '<div class="flex" style="margin-top:10px"><button onclick="copyText(document.getElementById(\'cfgText\').value)">Копировать</button>'+
-      '<button class="ghost" onclick="downloadConfig(\''+esc(n)+'\')">Скачать .conf</button></div>');
+      '<button class="ghost" onclick="downloadConfig()">Скачать .conf</button></div>');
+    renderQR(document.getElementById('qrBox'), j.vpn);
   }).catch(function(e){toast(e.message,1)})
 }
 var lastConfig=null,lastName='';
 function showConfig(pub){
-  fetch('/api/config?'+np()+'&pubkey='+encodeURIComponent(pub)).then(function(r){
+  fetch('api/config?'+np()+'&pubkey='+encodeURIComponent(pub)).then(function(r){
     if(!r.ok)return r.json().then(function(j){throw new Error(j.error)});
-    return r.text();
-  }).then(function(txt){
-    lastConfig=txt;
+    return r.json();
+  }).then(function(j){
+    lastConfig=j.config;
     openModal('Конфиг клиента',
-      '<textarea readonly id="cfgText">'+esc(txt)+'</textarea>'+
-      '<div class="flex" style="margin-top:10px"><button onclick="copyText(document.getElementById(\'cfgText\').value)">Копировать</button></div>');
+      '<textarea readonly id="cfgText">'+esc(j.config)+'</textarea>'+
+      vpnRow(j.vpn)+
+      '<div class="flex" style="margin-top:10px"><button onclick="copyText(document.getElementById(\'cfgText\').value)">Копировать</button>'+
+      '<button class="ghost" onclick="downloadConfig()">Скачать .conf</button></div>');
+    renderQR(document.getElementById('qrBox'), j.vpn);
   }).catch(function(e){toast(e.message,1)})
 }
 function downloadConfig(){
@@ -302,7 +322,7 @@ function changePassword(){
   api('/api/password','old='+encodeURIComponent(old)+'&new='+encodeURIComponent(nw)).then(function(){toast('Пароль изменён')}).catch(function(e){toast(e.message,1)})
 }
 
-fetch('/api/status?'+np()).then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}});
+fetch('api/status?'+np()).then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}});
 </script>
 </body>
 </html>

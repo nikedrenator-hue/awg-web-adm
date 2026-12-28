@@ -21,9 +21,12 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -592,6 +595,72 @@ var (
 	sessions = map[string]time.Time{}
 )
 
+// ---------- защита логина от перебора ----------
+
+var (
+	loginMu sync.Mutex
+	logins  = map[string]*loginGuard{}
+)
+
+type loginGuard struct {
+	fails     int
+	lockUntil time.Time
+}
+
+// loginCheck возвращает ошибку, если с этого IP идёт перебор: после 5
+// неудачных попыток вход блокируется на 10 минут.
+func loginCheck(ip string) error {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	g, ok := logins[ip]
+	if !ok {
+		g = &loginGuard{}
+		logins[ip] = g
+	}
+	if time.Now().Before(g.lockUntil) {
+		return fmt.Errorf("слишком много попыток, подожди %d мин", int(time.Until(g.lockUntil).Minutes())+1)
+	}
+	return nil
+}
+
+func loginFail(ip string) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	g := logins[ip]
+	if g == nil {
+		g = &loginGuard{}
+		logins[ip] = g
+	}
+	g.fails++
+	if g.fails >= 5 {
+		g.lockUntil = time.Now().Add(10 * time.Minute)
+		g.fails = 0
+	}
+}
+
+func loginOK(ip string) {
+	loginMu.Lock()
+	delete(logins, ip)
+	loginMu.Unlock()
+}
+
+// secretPath загружает или генерирует секретный префикс URL: панель и API
+// отвечают только по адресу /<secret>/... (защита от сканеров и перебора).
+func secretPath() string {
+	if p := envOr("AWGADM_PATH", ""); p != "" {
+		return "/" + strings.Trim(p, "/")
+	}
+	f := filepath.Join(dataDir, "secret_path")
+	if b, err := os.ReadFile(f); err == nil && strings.TrimSpace(string(b)) != "" {
+		return "/" + strings.Trim(strings.TrimSpace(string(b)), "/")
+	}
+	b := make([]byte, 12)
+	rand.Read(b)
+	p := hex.EncodeToString(b)
+	os.WriteFile(f, []byte(p+"\n"), 0o600)
+	return "/" + p
+}
+
 func newSession() string {
 	b := make([]byte, 16)
 	rand.Read(b)
@@ -1055,31 +1124,32 @@ func (n *Node) clientConfig(sc *serverConf, c *Client) string {
 // createClient создаёт клиента: ключи, IP, запись в конфиг (если включён),
 // применение в рантайме. Выключенный клиент хранит блок у себя в БД и в
 // конфиг не попадает — доступ сразу не работает, включение раздаёт потом.
-func (n *Node) createClient(name string, enabled bool) (*Client, string, error) {
+// Возвращает клиента, текст конфига и vpn://-ссылку для Amnezia.
+func (n *Node) createClient(name string, enabled bool) (*Client, string, string, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !nameRe.MatchString(name) {
-		return nil, "", fmt.Errorf("имя: 1-40 символов (буквы, цифры, пробел, _ . -)")
+		return nil, "", "", fmt.Errorf("имя: 1-40 символов (буквы, цифры, пробел, _ . -)")
 	}
 	sc, err := n.readConf()
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	priv, pub, err := n.genKeypair()
 	if err != nil {
-		return nil, "", fmt.Errorf("генерация ключей: %v", err)
+		return nil, "", "", fmt.Errorf("генерация ключей: %v", err)
 	}
 	psk, err := n.genPSK()
 	if err != nil {
-		return nil, "", fmt.Errorf("генерация PSK: %v", err)
+		return nil, "", "", fmt.Errorf("генерация PSK: %v", err)
 	}
 	ip, err := n.allocIP(sc)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	for _, c := range n.clients {
 		if c.Name == name {
-			return nil, "", fmt.Errorf("клиент с именем %q уже есть", name)
+			return nil, "", "", fmt.Errorf("клиент с именем %q уже есть", name)
 		}
 	}
 
@@ -1087,10 +1157,10 @@ func (n *Node) createClient(name string, enabled bool) (*Client, string, error) 
 	if enabled {
 		n.backupConf()
 		if err := n.writeFile(n.confPath(), []byte(strings.TrimRight(sc.raw, "\n")+"\n\n"+block)); err != nil {
-			return nil, "", fmt.Errorf("запись конфига: %v", err)
+			return nil, "", "", fmt.Errorf("запись конфига: %v", err)
 		}
 		if err := n.applyConf(); err != nil {
-			return nil, "", fmt.Errorf("применение конфига: %v", err)
+			return nil, "", "", fmt.Errorf("применение конфига: %v", err)
 		}
 	}
 	c := &Client{
@@ -1107,7 +1177,7 @@ func (n *Node) createClient(name string, enabled bool) (*Client, string, error) 
 	} else {
 		audit("[%s] создан (выключен) клиент %q (%s, %s)", n.ID, name, pub, ip)
 	}
-	return c, n.clientConfig(sc, c), nil
+	return c, n.clientConfig(sc, c), n.vpnLink(sc, c), nil
 }
 
 // addBatch массово создаёт клиентов по шаблону prefix+номер и возвращает
@@ -1122,11 +1192,11 @@ func (n *Node) addBatch(prefix string, count int, enabled bool) ([]byte, int, er
 	}
 	buf := &bytes.Buffer{}
 	zw := zip.NewWriter(buf)
-	var summary strings.Builder
+	var summary, links strings.Builder
 	created := 0
 	for i := 1; i <= count; i++ {
 		name := fmt.Sprintf("%s%d", prefix, i)
-		c, cfg, err := n.createClient(name, enabled)
+		c, cfg, vpn, err := n.createClient(name, enabled)
 		if err != nil {
 			f, _ := zw.Create("ERRORS.txt")
 			fmt.Fprintf(f, "остановлено на %q: %v\nсоздано до остановки: %d\n", name, err, created)
@@ -1136,10 +1206,13 @@ func (n *Node) addBatch(prefix string, count int, enabled bool) ([]byte, int, er
 		f, _ := zw.Create(name + ".conf")
 		f.Write([]byte(cfg))
 		fmt.Fprintf(&summary, "%-24s %s\n", name, c.IP)
+		fmt.Fprintf(&links, "%s: %s\n", name, vpn)
 		created++
 	}
 	f, _ := zw.Create("_сводка.txt")
 	f.Write([]byte("клиент                ip туннеля\n" + summary.String()))
+	f, _ = zw.Create("_vpn-ссылки.txt")
+	f.Write([]byte("ссылки для импорта в приложение Amnezia:\n" + links.String()))
 	zw.Close()
 	return buf.Bytes(), created, nil
 }
@@ -1256,6 +1329,63 @@ func (n *Node) getClientConfig(pub string) (string, error) {
 //go:embed index.html
 var indexHTML []byte
 
+//go:embed qrcode.js
+var qrJS []byte
+
+// ---------- vpn:// ссылка для приложения Amnezia (формат AmneziaVPN) ----------
+
+// vpnLink собирает vpn://-ссылку для импорта в приложение Amnezia:
+// JSON-документ упакован как qCompress (4 байта длины + zlib) и
+// закодирован base64url без паддинга.
+func (n *Node) vpnLink(sc *serverConf, c *Client) string {
+	params := map[string]string{}
+	for _, kv := range sc.obf {
+		params[kv[0]] = kv[1]
+	}
+	host := n.publicIP()
+	conf := n.clientConfig(sc, c)
+	subnet, cidr := "10.8.1.0", 24
+	if _, ipnet, err := net.ParseCIDR(sc.address); err == nil {
+		subnet = ipnet.IP.Mask(ipnet.Mask).String()
+		ones, _ := ipnet.Mask.Size()
+		cidr = ones
+	}
+	client := map[string]any{
+		"config": conf, "hostName": host, "port": sc.port, "client_ip": c.IP,
+		"client_priv_key": c.PrivKey, "client_pub_key": c.PubKey,
+		"server_pub_key": n.serverPubKey(), "psk_key": c.PSK, "clientId": c.PubKey,
+		"allowed_ips": []string{"0.0.0.0/0", "::/0"}, "persistent_keep_alive": "25",
+		"mtu": "1376",
+	}
+	for k, v := range params {
+		client[k] = v
+	}
+	lastCfg, _ := json.Marshal(client)
+	awg := map[string]any{
+		"port": strconv.Itoa(sc.port), "transport_proto": "udp", "protocol_version": "1.5",
+		"subnet_address": subnet, "subnet_cidr": strconv.Itoa(cidr),
+		"last_config": string(lastCfg),
+	}
+	for k, v := range params {
+		awg[k] = v
+	}
+	doc := map[string]any{
+		"format_version": 1, "description": n.ID, "hostName": host,
+		"containers":     []any{map[string]any{"container": "amnezia-awg2", "awg": awg}},
+		"defaultContainer": "amnezia-awg2",
+		"dns1":             "1.1.1.1",
+	}
+	raw, _ := json.Marshal(doc)
+	var packed bytes.Buffer
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(raw)))
+	packed.Write(lenBuf[:])
+	zw := zlib.NewWriter(&packed)
+	zw.Write(raw)
+	zw.Close()
+	return "vpn://" + base64.RawURLEncoding.EncodeToString(packed.Bytes())
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
@@ -1333,7 +1463,19 @@ func main() {
 		}
 	}
 
+	basePath := secretPath()
+	cookiePath := basePath
+	if cookiePath == "" {
+		cookiePath = "/"
+	}
+	log.Printf("панель доступна по пути %s (переопределяется AWGADM_PATH)", basePath+"/")
+
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("/qrcode.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Write(qrJS)
+	})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -1349,15 +1491,22 @@ func main() {
 			writeJSON(w, 405, msgResult(fmt.Errorf("method")))
 			return
 		}
+		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+		if err := loginCheck(ip); err != nil {
+			writeJSON(w, 429, msgResult(err))
+			return
+		}
 		r.ParseForm()
 		if checkPassword(r.PostForm.Get("password")) {
+			loginOK(ip)
 			http.SetCookie(w, &http.Cookie{
-				Name: "awgadm_sess", Value: newSession(), Path: "/",
+				Name: "awgadm_sess", Value: newSession(), Path: cookiePath,
 				HttpOnly: true, MaxAge: 86400, SameSite: http.SameSiteLaxMode,
 			})
 			writeJSON(w, 200, map[string]string{"message": "ok"})
 			return
 		}
+		loginFail(ip)
 		audit("неудачная попытка входа с %s", r.RemoteAddr)
 		writeJSON(w, 401, msgResult(fmt.Errorf("неверный пароль")))
 	})
@@ -1447,13 +1596,13 @@ func main() {
 			writeJSON(w, 400, msgResult(err))
 			return
 		}
-		c, cfg, err := n.createClient(strings.TrimSpace(r.PostForm.Get("name")), true)
+		c, cfg, vpn, err := n.createClient(strings.TrimSpace(r.PostForm.Get("name")), true)
 		if err != nil {
 			audit("[%s] ошибка добавления клиента: %v", n.ID, err)
 			writeJSON(w, 400, msgResult(err))
 			return
 		}
-		writeJSON(w, 200, map[string]string{"message": "добавлен " + c.Name, "config": cfg})
+		writeJSON(w, 200, map[string]string{"message": "добавлен " + c.Name, "config": cfg, "vpn": vpn})
 	})
 
 	mux.HandleFunc("/api/addbatch", func(w http.ResponseWriter, r *http.Request) {
@@ -1550,9 +1699,19 @@ func main() {
 			writeJSON(w, 400, msgResult(err))
 			return
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", "attachment; filename=awg-client.conf")
-		io.WriteString(w, cfg)
+		sc, err := n.readConf()
+		if err != nil {
+			writeJSON(w, 400, msgResult(err))
+			return
+		}
+		n.mu.Lock()
+		c := n.clients[r.URL.Query().Get("pubkey")]
+		n.mu.Unlock()
+		vpn := ""
+		if c != nil && c.PrivKey != "" {
+			vpn = n.vpnLink(sc, c)
+		}
+		writeJSON(w, 200, map[string]string{"config": cfg, "vpn": vpn})
 	})
 
 	mux.HandleFunc("/api/backup", func(w http.ResponseWriter, r *http.Request) {
@@ -1610,10 +1769,27 @@ func main() {
 		}
 	}
 
-	log.Printf("awg-admin слушает %s", listenAddr)
+	log.Printf("awg-admin слушает %s (путь %s/)", listenAddr, basePath)
+	handler := http.Handler(mux)
+	if basePath != "" {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != basePath && !strings.HasPrefix(r.URL.Path, basePath+"/") {
+				http.NotFound(w, r)
+				return
+			}
+			r2 := r.Clone(r.Context())
+			u := *r.URL
+			u.Path = strings.TrimPrefix(u.Path, basePath)
+			if u.Path == "" {
+				u.Path = "/"
+			}
+			r2.URL = &u
+			mux.ServeHTTP(w, r2)
+		})
+	}
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServeTLS(certFile, keyFile))
