@@ -2,7 +2,10 @@
 # install.sh — установка панели awg-admin на сервер с AmneziaWG.
 #
 # Использование (на сервере, из каталога с бинарником):
-#   sudo ./install.sh [путь/к/awg-admin]
+#   sudo ./install.sh [--harden] [путь/к/awg-admin]
+#
+#   --harden   обновить ОС, включить автообновления безопасности и ufw
+#              (SSH, порт панели и UDP-порт awg останутся открытыми)
 #
 # Переменные окружения (все опциональны):
 #   AWGADM_DIR        каталог панели (по умолчанию /opt/awg-admin)
@@ -12,7 +15,16 @@
 #                     (amneziawg-tools на сервере)
 set -euo pipefail
 
-BIN="${1:-./awg-admin}"
+HARDEN=0
+BIN=""
+for arg in "$@"; do
+    case "$arg" in
+        --harden) HARDEN=1 ;;
+        *) BIN="$arg" ;;
+    esac
+done
+BIN="${BIN:-./awg-admin}"
+
 DEST="${AWGADM_DIR:-/opt/awg-admin}"
 ADDR="${AWGADM_ADDR:-:8443}"
 PORT="${ADDR##*:}"
@@ -23,7 +35,7 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 if ! command -v docker >/dev/null 2>&1 && ! command -v awg >/dev/null 2>&1; then
-    echo "не найден ни docker, ни awg: панеле нужен контейнер с AmneziaWG" >&2
+    echo "не найден ни docker, ни awg: панели нужен контейнер с AmneziaWG" >&2
     echo "или установленные amneziawg-tools (awg, awg-quick)." >&2
     exit 1
 fi
@@ -34,6 +46,60 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 
 [ -f "$BIN" ] || { echo "бинарник не найден: $BIN" >&2; exit 1; }
+
+# ---------- hardening: обновления ОС + автопатчи + файрвол ----------
+
+harden_os() {
+    echo "== обновление пакетов =="
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y
+
+    echo "== автоматические обновления безопасности =="
+    DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades
+    cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+EOF
+    dpkg-reconfigure -f noninteractive unattended-upgrades 2>/dev/null || true
+
+    echo "== файрвол ufw =="
+    command -v ufw >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y ufw
+
+    # SSH-порт: из конфигурации sshd, иначе 22
+    local ssh_port
+    ssh_port=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2; exit}')
+    ssh_port="${ssh_port:-22}"
+
+    # UDP-порт awg: из конфига туннеля (контейнер или хост)
+    local awg_port=""
+    local conf="${AWGADM_CONF:-/etc/amneziawg/awg0.conf}"
+    if [ -n "${AWGADM_CONTAINER:-}" ]; then
+        awg_port=$(docker exec "$AWGADM_CONTAINER" grep -m1 '^ListenPort' "$conf" 2>/dev/null | awk -F= '{print $2}' | tr -d ' \r')
+    elif [ -f "$conf" ]; then
+        awg_port=$(grep -m1 '^ListenPort' "$conf" 2>/dev/null | awk -F= '{print $2}' | tr -d ' \r')
+    fi
+
+    ufw default deny incoming
+    ufw default allow outgoing
+    ufw allow "${ssh_port}/tcp" comment 'ssh'
+    ufw allow "${PORT}/tcp" comment 'awg-admin panel'
+    if [ -n "$awg_port" ]; then
+        ufw allow "${awg_port}/udp" comment 'amneziawg'
+    else
+        echo "ВНИМАНИЕ: UDP-порт awg не определён — открой его в ufw вручную!" >&2
+    fi
+    ufw --force enable
+    echo "ufw: ssh ${ssh_port}/tcp, панель ${PORT}/tcp$( [ -n "$awg_port" ] && echo ", awg ${awg_port}/udp" )"
+}
+
+if [ "$HARDEN" = "1" ]; then
+    harden_os
+else
+    echo "подсказка: повтори с --harden для обновления ОС, автопатчей и настройки ufw"
+fi
+
+# ---------- установка панели ----------
 
 install -Dm700 "$BIN" "$DEST/awg-admin"
 mkdir -p "$DEST/data/backups"
@@ -74,7 +140,7 @@ systemctl is-active --quiet awg-admin || {
     exit 1
 }
 
-# открываем порт в ufw, если он активен
+# открываем порт панели в ufw, если он активен
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "${PORT}/tcp" >/dev/null
     echo "порт ${PORT}/tcp открыт в ufw"

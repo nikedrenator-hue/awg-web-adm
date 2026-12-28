@@ -21,6 +21,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
@@ -780,7 +782,10 @@ func clientConfig(sc *serverConf, c *Client) string {
 }
 
 // addClient создаёт клиента: ключи, IP, запись в конфиг, применение.
-func addClient(name string) (*Client, string, error) {
+// createClient создаёт клиента: ключи, IP, запись в конфиг (если включён),
+// применение в рантайме. Выключенный клиент хранит блок у себя в БД и в
+// конфиг не попадает — доступ сразу не работает, включение раздаёт потом.
+func createClient(name string, enabled bool) (*Client, string, error) {
 	actionMu.Lock()
 	defer actionMu.Unlock()
 	if !nameRe.MatchString(name) {
@@ -812,23 +817,71 @@ func addClient(name string) (*Client, string, error) {
 	dbMu.Unlock()
 
 	block := fmt.Sprintf("[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s/32\n\n", pub, psk, ip)
-	backupConf()
-	if err := cwrite(confPath, []byte(strings.TrimRight(sc.raw, "\n")+"\n\n"+block)); err != nil {
-		return nil, "", fmt.Errorf("запись конфига: %v", err)
-	}
-	if err := applyConf(); err != nil {
-		return nil, "", fmt.Errorf("применение конфига: %v", err)
+	if enabled {
+		backupConf()
+		if err := cwrite(confPath, []byte(strings.TrimRight(sc.raw, "\n")+"\n\n"+block)); err != nil {
+			return nil, "", fmt.Errorf("запись конфига: %v", err)
+		}
+		if err := applyConf(); err != nil {
+			return nil, "", fmt.Errorf("применение конфига: %v", err)
+		}
 	}
 	c := &Client{
 		Name: name, PubKey: pub, PrivKey: priv, PSK: psk, IP: ip,
-		Created: time.Now().Format("2006-01-02 15:04"), Enabled: true,
+		Created: time.Now().Format("2006-01-02 15:04"), Enabled: enabled,
+	}
+	if !enabled {
+		c.Block = block
 	}
 	dbMu.Lock()
 	db[pub] = c
 	dbMu.Unlock()
 	saveDB()
-	audit("добавлен клиент %q (%s, %s)", name, pub, ip)
+	if enabled {
+		audit("добавлен клиент %q (%s, %s)", name, pub, ip)
+	} else {
+		audit("создан (выключен) клиент %q (%s, %s)", name, pub, ip)
+	}
 	return c, clientConfig(sc, c), nil
+}
+
+// addClient — обычное добавление сразу включённым клиентом.
+func addClient(name string) (*Client, string, error) {
+	return createClient(name, true)
+}
+
+// addBatch массово создаёт клиентов по шаблону prefix+номер и возвращает
+// zip-архив с конфигами и сводкой. При ошибке посередине созданные ранее
+// клиенты остаются, в архив добавляется ERRORS.txt.
+func addBatch(prefix string, count int, enabled bool) ([]byte, int, error) {
+	if !nameRe.MatchString(prefix) || len(prefix) > 36 {
+		return nil, 0, fmt.Errorf("префикс: 1-36 символов (буквы, цифры, пробел, _ . -)")
+	}
+	if count < 1 || count > 50 {
+		return nil, 0, fmt.Errorf("количество: 1-50")
+	}
+	buf := &bytes.Buffer{}
+	zw := zip.NewWriter(buf)
+	var summary strings.Builder
+	created := 0
+	for i := 1; i <= count; i++ {
+		name := fmt.Sprintf("%s%d", prefix, i)
+		c, cfg, err := createClient(name, enabled)
+		if err != nil {
+			f, _ := zw.Create("ERRORS.txt")
+			fmt.Fprintf(f, "остановлено на %q: %v\nсоздано до остановки: %d\n", name, err, created)
+			audit("массовое создание %q остановлено: %v (создано %d)", prefix, err, created)
+			break
+		}
+		f, _ := zw.Create(name + ".conf")
+		f.Write([]byte(cfg))
+		fmt.Fprintf(&summary, "%-24s %s\n", name, c.IP)
+		created++
+	}
+	f, _ := zw.Create("_сводка.txt")
+	f.Write([]byte("клиент                ip туннеля\n" + summary.String()))
+	zw.Close()
+	return buf.Bytes(), created, nil
 }
 
 // setEnabled включает/выключает клиента (убирает/возвращает блок в конфиге).
@@ -1051,6 +1104,25 @@ func main() {
 			return
 		}
 		writeJSON(w, 200, map[string]string{"message": "добавлен " + c.Name, "config": cfg})
+	})
+
+	mux.HandleFunc("/api/addbatch", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) || !sameOrigin(r) {
+			writeJSON(w, 403, msgResult(fmt.Errorf("forbidden")))
+			return
+		}
+		r.ParseForm()
+		count, _ := strconv.Atoi(r.PostForm.Get("count"))
+		enabled := r.PostForm.Get("disabled") != "1"
+		data, created, err := addBatch(strings.TrimSpace(r.PostForm.Get("prefix")), count, enabled)
+		if err != nil {
+			writeJSON(w, 400, msgResult(err))
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", "attachment; filename=awg-clients-"+r.PostForm.Get("prefix")+".zip")
+		w.Write(data)
+		_ = created
 	})
 
 	mux.HandleFunc("/api/toggle", func(w http.ResponseWriter, r *http.Request) {

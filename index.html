@@ -80,6 +80,17 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
   </div>
 
   <div class="card">
+    <h2>Массовое создание</h2>
+    <div class="flex">
+      <input id="batchPrefix" placeholder="Префикс, напр. user" style="width:200px">
+      <input id="batchCount" type="number" min="1" max="50" value="5" style="width:80px" title="Количество">
+      <label class="dim" style="font-size:13px"><input type="checkbox" id="batchDisabled"> выключенными</label>
+      <button onclick="addBatch()">Создать и скачать zip</button>
+    </div>
+    <div class="dim" style="font-size:12px;margin-top:6px">Имена: префикс + номер (user1 … user5). Архив содержит конфиги всех клиентов и сводку IP.</div>
+  </div>
+
+  <div class="card">
     <h2>Клиенты</h2>
     <table id="clients">
       <thead><tr><th>Имя</th><th>IP</th><th>Статус</th><th>Handshake</th><th>Трафик ↓/↑</th><th></th></tr></thead>
@@ -201,6 +212,20 @@ function downloadConfig(){
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);a.download='awg-client.conf';a.click();
   URL.revokeObjectURL(a.href);
+}
+function addBatch(){
+  var p=document.getElementById('batchPrefix').value.trim();
+  var n=parseInt(document.getElementById('batchCount').value)||0;
+  if(!p||n<1){toast('Укажи префикс и количество',1);return}
+  var body='prefix='+encodeURIComponent(p)+'&count='+n;
+  if(document.getElementById('batchDisabled').checked)body+='&disabled=1';
+  fetch('/api/addbatch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
+  .then(function(r){if(!r.ok)return r.json().then(function(j){throw new Error(j.error||r.status)});return r.blob()})
+  .then(function(b){
+    var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='awg-clients-'+p+'.zip';a.click();
+    setTimeout(function(){URL.revokeObjectURL(a.href)},5000);
+    toast('Архив с конфигами скачан');refresh();
+  }).catch(function(e){toast(e.message,1)})
 }
 function toggleClient(pub,en){
   api('/api/toggle','pubkey='+encodeURIComponent(pub)+'&enabled='+en).then(function(){toast(en?'Разблокирован':'Заблокирован');refresh()}).catch(function(e){toast(e.message,1)})
