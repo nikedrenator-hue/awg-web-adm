@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AmneziaWG — админка</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--brd:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#2f81f7;--ok:#3fb950;--bad:#f85149;--warn:#d29922}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,'Segoe UI',sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0}
+h2{font-size:15px;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--brd);border-radius:8px;padding:14px;margin-top:14px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--brd);white-space:nowrap}
+th{color:var(--dim);font-weight:600;font-size:12px}
+td.wrapcell{white-space:normal}
+button{background:var(--acc);color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+button.ghost{background:transparent;border:1px solid var(--brd);color:var(--fg)}
+button.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+button.sm{padding:3px 8px;font-size:12px}
+button:disabled{opacity:.5;cursor:default}
+input{background:#0d1117;border:1px solid var(--brd);border-radius:6px;color:var(--fg);padding:7px 10px;font-size:14px}
+.badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px}
+.b-ok{background:rgba(63,185,80,.15);color:var(--ok)}
+.b-bad{background:rgba(248,81,73,.15);color:var(--bad)}
+.b-off{background:rgba(139,148,158,.15);color:var(--dim)}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.dim{color:var(--dim)}
+.flex{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spacer{flex:1}
+#login{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:10}
+#login .card{width:300px;margin:0}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--card);border:1px solid var(--brd);padding:10px 16px;border-radius:8px;display:none;z-index:20;max-width:90vw}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:15;padding:16px}
+#modal .card{max-width:640px;width:100%;max-height:85vh;overflow:auto}
+textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);border-radius:6px;color:var(--fg);padding:10px;font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical}
+.rowline{padding:5px 0;border-bottom:1px solid var(--brd);font-size:13px}
+.rowline:last-child{border-bottom:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kv{background:#0d1117;border:1px solid var(--brd);border-radius:6px;padding:8px 10px}
+.kv .v{font-size:16px;margin-top:2px;word-break:break-all}
+.kv .k{font-size:11px;color:var(--dim)}
+</style>
+</head>
+<body>
+
+<div id="login">
+  <div class="card">
+    <h2>Вход в админку</h2>
+    <div class="flex" style="flex-direction:column;align-items:stretch">
+      <input type="password" id="pw" placeholder="Пароль" autofocus onkeydown="if(event.key==='Enter')doLogin()">
+      <button onclick="doLogin()">Войти</button>
+      <div class="dim" id="loginmsg" style="font-size:12px;min-height:16px"></div>
+    </div>
+  </div>
+</div>
+
+<div class="wrap" id="app" style="display:none">
+  <div class="flex">
+    <h1>AmneziaWG сервер</h1>
+    <span class="badge b-off" id="srvEndpoint"></span>
+    <div class="spacer"></div>
+    <button class="ghost sm" onclick="changePassword()">Сменить пароль</button>
+    <button class="ghost sm" onclick="window.location='/api/backup'">Бэкап</button>
+    <button class="ghost sm" onclick="logout()">Выйти</button>
+  </div>
+
+  <div class="card">
+    <div class="grid" id="srvGrid"></div>
+  </div>
+
+  <div class="card">
+    <h2>Добавить клиента</h2>
+    <div class="flex">
+      <input id="newName" placeholder="Имя клиента, например: телефон мамы" style="flex:1;min-width:200px">
+      <button onclick="addClient()">Создать и выдать конфиг</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Клиенты</h2>
+    <table id="clients">
+      <thead><tr><th>Имя</th><th>IP</th><th>Статус</th><th>Handshake</th><th>Трафик ↓/↑</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Журнал действий</h2>
+    <div id="log"></div>
+  </div>
+</div>
+
+<div id="modal" onclick="if(event.target===this)closeModal()">
+  <div class="card">
+    <h2 id="mTitle"></h2>
+    <div id="mBody"></div>
+    <div class="flex" style="margin-top:12px;justify-content:flex-end">
+      <button class="ghost" onclick="closeModal()">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+var T=null;
+function toast(msg,err){var t=document.getElementById('toast');t.textContent=msg;t.style.borderColor=err?'var(--bad)':'var(--brd)';t.style.display='block';clearTimeout(T);T=setTimeout(function(){t.style.display='none'},5000)}
+function esc(s){return (s||'').replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function fmtBytes(n){if(!n||n<=0)return'—';var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]}
+function fmtAge(ts){if(!ts||ts<=0)return'—';if(ts===-1)return'—';var s=Math.max(0,(Date.now()/1000-ts)|0);if(s<60)return s+' сек назад';if(s<3600)return((s/60)|0)+' мин назад';if(s<86400)return((s/3600)|0)+' ч назад';return((s/86400)|0)+' дн назад'}
+
+function doLogin(){
+  fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(document.getElementById('pw').value)})
+  .then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}else{document.getElementById('loginmsg').textContent='Неверный пароль';document.getElementById('loginmsg').style.color='var(--bad)'}})
+}
+function logout(){fetch('/api/logout',{method:'POST'}).finally(function(){location.reload()})}
+
+function startPoll(){refresh();setInterval(refresh,5000)}
+function refresh(){
+  fetch('/api/status').then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
+}
+
+function render(s){
+  var srv=s.server||{};
+  document.getElementById('srvEndpoint').textContent=srv.endpoint||'';
+  var g=document.getElementById('srvGrid');
+  g.innerHTML=
+    kv('Онлайн',(srv.online!=null?srv.online:'—')+' / '+(srv.peers!=null?srv.peers:'—'))+
+    kv('Порт',srv.port||'—')+
+    kv('Подсеть',srv.subnet||'—')+
+    kv('Трафик ↓',fmtBytes(srv.rx))+
+    kv('Трафик ↑',fmtBytes(srv.tx))+
+    kv('Публичный ключ','<span class="mono" title="нажмите, чтобы скопировать" style="cursor:pointer" onclick="copyText(\''+esc(srv.pubkey||'')+'\')">'+(srv.pubkey?esc(srv.pubkey.slice(0,20))+'…':'—')+'</span>');
+  var tb=document.querySelector('#clients tbody');
+  tb.innerHTML='';
+  (s.clients||[]).forEach(function(c){
+    var tr=document.createElement('tr');
+    if(!c.enabled)tr.style.opacity='.55';
+    var status=c.enabled?(c.online?'<span class="badge b-ok">онлайн</span>':'<span class="badge b-bad">офлайн</span>'):'<span class="badge b-off">заблокирован</span>';
+    var acts='';
+    if(c.config)acts+='<button class="ghost sm" onclick="showConfig(\''+esc(c.pubkey)+'\')">конфиг</button> ';
+    if(c.enabled!==undefined)acts+='<button class="ghost sm" onclick="toggleClient(\''+esc(c.pubkey)+'\','+(c.enabled?0:1)+')">'+(c.enabled?'блок':'разблок')+'</button> ';
+    acts+='<button class="ghost sm" onclick="renameClient(\''+esc(c.pubkey)+'\',\''+esc(c.name||'')+'\')">имя</button> ';
+    acts+='<button class="danger sm" onclick="delClient(\''+esc(c.pubkey)+'\',\''+esc(c.name||'')+'\')">удалить</button>';
+    tr.innerHTML='<td class="wrapcell">'+esc(c.name||'(без имени)')+(c.created?' <span class="dim" style="font-size:11px">'+esc(c.created)+'</span>':'')+'</td>'+
+      '<td class="mono">'+(c.ip||'—')+'</td><td>'+status+'</td><td class="dim">'+fmtAge(c.handshake)+'</td>'+
+      '<td class="mono dim">'+fmtBytes(c.rx)+' / '+fmtBytes(c.tx)+'</td><td>'+acts+'</td>';
+    tb.appendChild(tr);
+  });
+  var lg=document.getElementById('log');
+  lg.innerHTML=(s.log||[]).map(function(l){return'<div class="rowline mono dim">'+esc(l)+'</div>'}).join('')||'<div class="dim">пусто</div>';
+}
+function kv(k,v){return'<div class="kv"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>'}
+
+function api(path,body){
+  return fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body}).then(function(r){
+    return r.json().then(function(j){
+      if(!r.ok){throw new Error(j.error||r.status)}
+      return j;
+    })
+  })
+}
+function copyText(t){
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){toast('Скопировано')})}
+  else{var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();toast('Скопировано')}
+}
+function openModal(title,bodyHTML){document.getElementById('mTitle').textContent=title;document.getElementById('mBody').innerHTML=bodyHTML;document.getElementById('modal').style.display='flex'}
+function closeModal(){document.getElementById('modal').style.display='none'}
+
+function addClient(){
+  var n=document.getElementById('newName').value.trim();
+  if(!n){toast('Введите имя клиента',1);return}
+  api('/api/add','name='+encodeURIComponent(n)).then(function(j){
+    document.getElementById('newName').value='';
+    refresh();
+    openModal('Клиент «'+n+'» создан — конфиг для импорта в AmneziaWG',
+      '<p class="dim" style="margin-top:0">Сохраните конфиг в файл <b>awg-client.conf</b> и импортируйте в приложение AmneziaWG (или awg-quick). Приватный ключ показывается один раз, но конфиг можно скачать позже из таблицы клиентов.</p>'+
+      '<textarea readonly id="cfgText">'+esc(j.config)+'</textarea>'+
+      '<div class="flex" style="margin-top:10px"><button onclick="copyText(document.getElementById(\'cfgText\').value)">Копировать</button>'+
+      '<button class="ghost" onclick="downloadConfig(\''+esc(n)+'\')">Скачать .conf</button></div>');
+  }).catch(function(e){toast(e.message,1)})
+}
+var lastConfig=null,lastName='';
+function showConfig(pub){
+  fetch('/api/config?pubkey='+encodeURIComponent(pub)).then(function(r){
+    if(!r.ok)return r.json().then(function(j){throw new Error(j.error)});
+    return r.text();
+  }).then(function(txt){
+    lastConfig=txt;
+    openModal('Конфиг клиента',
+      '<textarea readonly id="cfgText">'+esc(txt)+'</textarea>'+
+      '<div class="flex" style="margin-top:10px"><button onclick="copyText(document.getElementById(\'cfgText\').value)">Копировать</button></div>');
+  }).catch(function(e){toast(e.message,1)})
+}
+function downloadConfig(){
+  var ta=document.getElementById('cfgText');
+  var blob=new Blob([ta.value],{type:'text/plain'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='awg-client.conf';a.click();
+  URL.revokeObjectURL(a.href);
+}
+function toggleClient(pub,en){
+  api('/api/toggle','pubkey='+encodeURIComponent(pub)+'&enabled='+en).then(function(){toast(en?'Разблокирован':'Заблокирован');refresh()}).catch(function(e){toast(e.message,1)})
+}
+function delClient(pub,name){
+  if(!confirm('Удалить клиента «'+name+'»? Его устройство сразу потеряет доступ.'))return;
+  api('/api/delete','pubkey='+encodeURIComponent(pub)).then(function(){toast('Удалён');refresh()}).catch(function(e){toast(e.message,1)})
+}
+function renameClient(pub,old){
+  var n=prompt('Новое имя:',old);
+  if(n===null)return;
+  api('/api/rename','pubkey='+encodeURIComponent(pub)+'&name='+encodeURIComponent(n.trim())).then(function(){toast('Переименован');refresh()}).catch(function(e){toast(e.message,1)})
+}
+function changePassword(){
+  var old=prompt('Текущий пароль:');
+  if(old===null)return;
+  var nw=prompt('Новый пароль (минимум 8 символов):');
+  if(nw===null)return;
+  api('/api/password','old='+encodeURIComponent(old)+'&new='+encodeURIComponent(nw)).then(function(){toast('Пароль изменён')}).catch(function(e){toast(e.message,1)})
+}
+
+fetch('/api/status').then(function(r){if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';startPoll()}});
+</script>
+</body>
+</html>
