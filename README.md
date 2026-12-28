@@ -28,7 +28,12 @@
 ## Установка
 
 ```bash
-# 1. собрать бинарник (или взять готовый)
+# 1a. вариант из исходников: клонировать репозиторий и собрать
+git clone https://github.com/nikedrenator-hue/awg-web-adm.git
+cd awg-web-adm
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o awg-admin .
+
+# 1b. или собрать у себя и взять готовый бинарник
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o awg-admin .
 
 # 2. скопировать на сервер и установить
@@ -39,6 +44,9 @@ chmod +x install.sh && ./install.sh /root/awg-admin
 # 2a. вариант с обновлением ОС, автопатчами и настройкой файрвола:
 ./install.sh --harden /root/awg-admin
 ```
+
+Репозиторий называется `awg-web-adm`, собранный бинарник — `awg-admin`
+(как и каталог панели на сервере, `/opt/awg-admin`).
 
 Скрипт поставит бинарник в `/opt/awg-admin`, создаст systemd-юнит
 `awg-admin` (автозапуск, restart=always), при активном ufw откроет порт.
