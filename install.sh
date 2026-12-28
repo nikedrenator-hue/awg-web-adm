@@ -50,12 +50,18 @@ fi
 # ---------- hardening: обновления ОС + автопатчи + файрвол ----------
 
 harden_os() {
+    # conffile policy: держим существующие конфиги (на VPS их обычно
+    # правил хостер) и не задаём вопросов на неинтерактивном stdin
+    local APT_OPTS="-o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef"
+
     echo "== обновление пакетов =="
     apt-get update -y
-    DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get $APT_OPTS full-upgrade -y
 
     echo "== автоматические обновления безопасности =="
-    DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get $APT_OPTS install -y unattended-upgrades
     cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -64,7 +70,8 @@ EOF
     dpkg-reconfigure -f noninteractive unattended-upgrades 2>/dev/null || true
 
     echo "== файрвол ufw =="
-    command -v ufw >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y ufw
+    # shellcheck disable=SC2086
+    command -v ufw >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get $APT_OPTS install -y ufw
 
     # SSH-порт: из конфигурации sshd, иначе 22
     local ssh_port
