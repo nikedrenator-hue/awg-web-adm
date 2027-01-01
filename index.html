@@ -149,22 +149,28 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
 
 <script src="qrcode.js"></script>
 <script>
-var T=null;
+var T=null, reqSeq=0, inflightNode=null;
 function curNode(){return localStorage.getItem('awgadm_node')||'local'}
 function np(){return 'node='+encodeURIComponent(curNode())}
-function switchNode(){localStorage.setItem('awgadm_node',document.getElementById('nodeSel').value);refresh()}
+function switchNode(){localStorage.setItem('awgadm_node',document.getElementById('nodeSel').value);reqSeq++;refresh()}
 function loadNodes(){
   return fetch('api/nodes').then(function(r){return r.json()}).then(function(d){
     var sel=document.getElementById('nodeSel');
     var cur=curNode();
-    sel.innerHTML='';
-    (d.nodes||[]).forEach(function(n){
-      var o=document.createElement('option');
-      o.value=n.id;o.textContent=(n.title||n.id)+' ('+n.id+')';
-      sel.appendChild(o);
-    });
-    if(![].slice.call(sel.options).some(function(o){return o.value===cur})){cur=sel.options.length?sel.options[0].value:'local';localStorage.setItem('awgadm_node',cur)}
-    sel.value=cur;
+    // перестраиваем options только если список нод изменился (не дёргаем открытый список)
+    var wantOpts=(d.nodes||[]).map(function(n){return n.id+'|'+n.title}).join(';');
+    if(sel.getAttribute('data-opts')!==wantOpts){
+      sel.innerHTML='';
+      (d.nodes||[]).forEach(function(n){
+        var o=document.createElement('option');
+        o.value=n.id;o.textContent=(n.title||n.id)+' ('+n.id+')';
+        sel.appendChild(o);
+      });
+      sel.setAttribute('data-opts',wantOpts);
+    }
+    var exists=cur===''||(function(){var f=false;for(var i=0;i<sel.options.length;i++)if(sel.options[i].value===cur)f=true;return f})();
+    if(!exists && sel.options.length){cur=sel.options[0].value;localStorage.setItem('awgadm_node',cur)}
+    if(sel.value!==cur)sel.value=cur;
     document.getElementById('sshPub').textContent=d.sshpubkey||'';
     var nl=document.getElementById('nodesList');
     nl.innerHTML=(d.nodes||[]).map(function(n){
@@ -211,7 +217,21 @@ function saveBot(){
 }
 function startPoll(){loadNodes().then(refresh);loadBot();setInterval(refresh,5000);setInterval(loadNodes,30000)}
 function refresh(){
-  fetch('api/status?'+np()).then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
+  var target=curNode();
+  if(inflightNode===target)return; // для этой ноды запрос уже летит
+  reqSeq++;
+  inflightNode=target;
+  fetch('api/status?node='+encodeURIComponent(target)).then(function(r){
+    if(r.status===401){location.reload();return null}
+    return r.json();
+  }).then(function(s){
+    if(inflightNode===target)inflightNode=null;
+    if(!s)return;
+    // рисуем, только если ответ про выбранную сейчас ноду (иначе — запоздалый ответ)
+    if(s.server && s.server.node && s.server.node!==curNode())return;
+    if(s.server && !s.server.node && target!==curNode())return;
+    render(s);
+  }).catch(function(){if(inflightNode===target)inflightNode=null})
 }
 
 function render(s){
