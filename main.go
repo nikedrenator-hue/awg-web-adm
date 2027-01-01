@@ -478,6 +478,7 @@ func addNode(id, title, ssh, container, conf, publicIP string) (*Node, error) {
 	os.MkdirAll(n.nodeDir(), 0o700)
 	n.saveDB()
 	saveNodes()
+	go n.accountLoop()
 	audit("добавлена нода %q (%s, режим %s)", id, map[bool]string{true: "local", false: n.SSH}[n.SSH == ""], n.Mode)
 	return n, nil
 }
@@ -511,6 +512,24 @@ type Client struct {
 	Created string `json:"created"`
 	Enabled bool   `json:"enabled"`
 	Block   string `json:"block,omitempty"` // текст [Peer]-блока у заблокированного клиента
+
+	// лимиты трафика и срок (фаза 2)
+	LimitType   string `json:"limit_type,omitempty"`  // "", "month", "total"
+	LimitBytes  int64  `json:"limit_bytes,omitempty"` // 0 = без лимита объёма
+	ExpiresAt   int64  `json:"expires_at,omitempty"`  // unix ts, 0 = без срока
+	TotalBytes  int64  `json:"total_bytes"`           // rx+tx суммарно
+	MonthBytes  int64  `json:"month_bytes"`           // rx+tx за месяц
+	MonthKey    string `json:"month_key,omitempty"`   // "2006-01"
+	LimitBlocked bool  `json:"limit_blocked,omitempty"` // заблокирован автоматически из-за лимита
+
+	// лимиты скорости (фаза 6), Мбит/с, 0 = без лимита
+	RateDown int `json:"rate_down,omitempty"` // сервер -> клиент
+	RateUp   int `json:"rate_up,omitempty"`   // клиент -> сервер
+
+	// рантайм-состояние для учёта дельт (не сериализуется)
+	lastRx uint64
+	lastTx uint64
+	seen   bool
 }
 
 func (n *Node) dbFile() string { return filepath.Join(n.nodeDir(), "clients.json") }
@@ -931,16 +950,24 @@ func (n *Node) amneziaNames() map[string]string {
 // ---------- статус ----------
 
 type clientStatus struct {
-	PubKey    string `json:"pubkey"`
-	Name      string `json:"name"`
-	IP        string `json:"ip"`
-	Enabled   bool   `json:"enabled"`
-	Online    bool   `json:"online"`
-	Handshake int64  `json:"handshake"` // unix, 0 = не было
-	Rx        int64  `json:"rx"`
-	Tx        int64  `json:"tx"`
-	Config    bool   `json:"config"` // панель хранит приватный ключ (можно выдать конфиг)
-	Created   string `json:"created"`
+	PubKey       string `json:"pubkey"`
+	Name         string `json:"name"`
+	IP           string `json:"ip"`
+	Enabled      bool   `json:"enabled"`
+	Online       bool   `json:"online"`
+	Handshake    int64  `json:"handshake"`
+	Rx           int64  `json:"rx"`
+	Tx           int64  `json:"tx"`
+	Config       bool   `json:"config"`
+	Created      string `json:"created"`
+	LimitType    string `json:"limit_type"`
+	LimitBytes   int64  `json:"limit_bytes"`
+	ExpiresAt    int64  `json:"expires_at"`
+	TotalBytes   int64  `json:"total_bytes"`
+	MonthBytes   int64  `json:"month_bytes"`
+	LimitBlocked bool   `json:"limit_blocked"`
+	RateDown     int    `json:"rate_down"`
+	RateUp       int    `json:"rate_up"`
 }
 
 type statusResp struct {
@@ -998,10 +1025,7 @@ func (n *Node) status() statusResp {
 		}
 		n.mu.Lock()
 		if c := n.clients[pk]; c != nil {
-			cs.Name = c.Name
-			cs.IP = c.IP
-			cs.Config = c.PrivKey != ""
-			cs.Created = c.Created
+			fillCS(&cs, c)
 		}
 		n.mu.Unlock()
 		if cs.Name == "" {
@@ -1026,9 +1050,9 @@ func (n *Node) status() statusResp {
 	n.mu.Unlock()
 	sort.Slice(disabled, func(i, j int) bool { return disabled[i].IP < disabled[j].IP })
 	for _, c := range disabled {
-		resp.Clients = append(resp.Clients, clientStatus{
-			PubKey: c.PubKey, Name: c.Name, IP: c.IP, Enabled: false, Handshake: -1, Config: c.PrivKey != "", Created: c.Created,
-		})
+		cs := clientStatus{PubKey: c.PubKey, Enabled: false, Handshake: -1}
+		fillCS(&cs, c)
+		resp.Clients = append(resp.Clients, cs)
 	}
 
 	if data, err := os.ReadFile(auditFile); err == nil {
@@ -1257,6 +1281,9 @@ func (n *Node) setEnabled(pub string, enabled bool) error {
 		return fmt.Errorf("применение конфига: %v", err)
 	}
 	c.Enabled = enabled
+	if enabled {
+		c.LimitBlocked = false
+	}
 	n.saveDBLocked()
 	if enabled {
 		audit("[%s] разблокирован клиент %q (%s)", n.ID, c.Name, pub)
@@ -1446,6 +1473,7 @@ func main() {
 				log.Printf("нода %s недоступна: %v (настройки — в разделе «Ноды»)", n.ID, err)
 			}
 		}
+		go n.accountLoop()
 		log.Printf("нода %s: режим %s, конфиг %s", n.ID, n.Mode, n.confPath())
 	}
 	saveNodes()
@@ -1627,6 +1655,28 @@ func main() {
 		w.Header().Set("Content-Disposition", "attachment; filename=awg-clients-"+r.PostForm.Get("prefix")+".zip")
 		w.Write(data)
 		_ = created
+	})
+
+	mux.HandleFunc("/api/limit", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) || !sameOrigin(r) {
+			writeJSON(w, 403, msgResult(fmt.Errorf("forbidden")))
+			return
+		}
+		r.ParseForm()
+		n, err := nodeFromReq(r)
+		if err != nil {
+			writeJSON(w, 400, msgResult(err))
+			return
+		}
+		limitBytes, _ := strconv.ParseInt(r.PostForm.Get("limit_bytes"), 10, 64)
+		expiresAt, _ := strconv.ParseInt(r.PostForm.Get("expires_at"), 10, 64)
+		rateDown, _ := strconv.Atoi(r.PostForm.Get("rate_down"))
+		rateUp, _ := strconv.Atoi(r.PostForm.Get("rate_up"))
+		if err := n.setLimit(strings.TrimSpace(r.PostForm.Get("pubkey")), r.PostForm.Get("limit_type"), limitBytes, expiresAt, rateDown, rateUp); err != nil {
+			writeJSON(w, 400, msgResult(err))
+			return
+		}
+		writeJSON(w, 200, map[string]string{"message": "лимиты сохранены"})
 	})
 
 	mux.HandleFunc("/api/toggle", func(w http.ResponseWriter, r *http.Request) {

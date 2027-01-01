@@ -191,6 +191,7 @@ function refresh(){
 }
 
 function render(s){
+  LAST=s;
   var srv=s.server||{};
   document.getElementById('srvEndpoint').textContent=srv.endpoint||'';
   var g=document.getElementById('srvGrid');
@@ -207,18 +208,55 @@ function render(s){
     var tr=document.createElement('tr');
     if(!c.enabled)tr.style.opacity='.55';
     var status=c.enabled?(c.online?'<span class="badge b-ok">онлайн</span>':'<span class="badge b-bad">офлайн</span>'):'<span class="badge b-off">заблокирован</span>';
+    if(c.limit_blocked)status+=' <span class="badge b-bad">лимит</span>';
+    var limInfo='';
+    if(c.limit_bytes>0){var used=c.limit_type==='month'?c.month_bytes:c.total_bytes;limInfo='<div class="dim" style="font-size:11px">'+fmtBytes(used)+' / '+fmtBytes(c.limit_bytes)+(c.limit_type==='month'?' (мес)':'')+'</div>'}
+    if(c.expires_at>0){var left=Math.max(0,Math.round((c.expires_at-Date.now()/1000)/86400));limInfo+='<div class="dim" style="font-size:11px">до '+new Date(c.expires_at*1000).toLocaleDateString()+' ('+left+' дн)</div>'}
+    if(c.rate_down||c.rate_up)limInfo+='<div class="dim" style="font-size:11px">скор. ↓'+c.rate_down+' ↑'+c.rate_up+' Мбит/с</div>';
     var acts='';
     if(c.config)acts+='<button class="ghost sm" onclick="showConfig(\''+esc(c.pubkey)+'\')">конфиг</button> ';
+    acts+='<button class="ghost sm" onclick="openLimit(\''+esc(c.pubkey)+'\')">лимит</button> ';
     if(c.enabled!==undefined)acts+='<button class="ghost sm" onclick="toggleClient(\''+esc(c.pubkey)+'\','+(c.enabled?0:1)+')">'+(c.enabled?'блок':'разблок')+'</button> ';
     acts+='<button class="ghost sm" onclick="renameClient(\''+esc(c.pubkey)+'\',\''+esc(c.name||'')+'\')">имя</button> ';
     acts+='<button class="danger sm" onclick="delClient(\''+esc(c.pubkey)+'\',\''+esc(c.name||'')+'\')">удалить</button>';
     tr.innerHTML='<td class="wrapcell">'+esc(c.name||'(без имени)')+(c.created?' <span class="dim" style="font-size:11px">'+esc(c.created)+'</span>':'')+'</td>'+
       '<td class="mono">'+(c.ip||'—')+'</td><td>'+status+'</td><td class="dim">'+fmtAge(c.handshake)+'</td>'+
-      '<td class="mono dim">'+fmtBytes(c.rx)+' / '+fmtBytes(c.tx)+'</td><td>'+acts+'</td>';
+      '<td class="mono dim">'+fmtBytes(c.rx)+' / '+fmtBytes(c.tx)+limInfo+'</td><td>'+acts+'</td>';
     tb.appendChild(tr);
   });
   var lg=document.getElementById('log');
   lg.innerHTML=(s.log||[]).map(function(l){return'<div class="rowline mono dim">'+esc(l)+'</div>'}).join('')||'<div class="dim">пусто</div>';
+}
+var LAST={clients:[]};
+function openLimit(pub){
+  var c=(LAST.clients||[]).find(function(x){return x.pubkey===pub});
+  if(!c)return;
+  var used=c.limit_type==='month'?c.month_bytes:c.total_bytes;
+  var exp='';if(c.expires_at)exp=new Date(c.expires_at*1000).toISOString().slice(0,10);
+  var html='<div class="dim" style="font-size:12px;margin-bottom:10px">Клиент: <b>'+esc(c.name)+'</b> ('+(c.ip||'')+') · израсходовано: всего '+fmtBytes(c.total_bytes)+', за месяц '+fmtBytes(c.month_bytes)+'</div>'+
+    '<table style="width:100%;margin-bottom:10px"><tr><td>Лимит объёма</td><td>'+
+      '<select id="limType" style="background:#0d1117;color:var(--fg);padding:6px;border:1px solid var(--brd);border-radius:6px">'+
+      '<option value=""'+(c.limit_type===''?' selected':'')+'>Без лимита</option>'+
+      '<option value="month"'+(c.limit_type==='month'?' selected':'')+'>В месяц (сброс 1-го)</option>'+
+      '<option value="total"'+(c.limit_type==='total'?' selected':'')+'>Всего (одноразовый)</option></select></td></tr>'+
+    '<tr><td>Объём (ГБ)</td><td><input type="number" step="0.1" id="limGB" value="'+(c.limit_bytes?Math.round(c.limit_bytes/107374182.4)/10:10)+'" style="width:120px"></td></tr>'+
+    '<tr><td>Срок действия (YYYY-MM-DD)</td><td><input id="limExp" value="'+exp+'" placeholder="пусто = без срока" style="width:160px"></td></tr>'+
+    '<tr><td>Исход к клиенту (Мбит/с)</td><td><input type="number" min="0" id="rateDown" value="'+(c.rate_down||0)+'" style="width:120px"> <span class="dim" style="font-size:11px">0 = без лимита</span></td></tr>'+
+    '<tr><td>Вход от клиента (Мбит/с)</td><td><input type="number" min="0" id="rateUp" value="'+(c.rate_up||0)+'" style="width:120px"></td></tr></table>'+
+    '<div class="flex" style="justify-content:flex-end"><button onclick="saveLimit(\''+esc(c.pubkey)+'\')">Сохранить</button></div>';
+  openModal('Лимиты клиента', html);
+}
+function saveLimit(pub){
+  var lt=document.getElementById('limType').value;
+  var gb=parseFloat(document.getElementById('limGB').value)||0;
+  var bytes=lt?Math.round(gb*1073741824):0;
+  var expStr=document.getElementById('limExp').value.trim();
+  var exp=0;
+  if(expStr){var t=Date.parse(expStr+'T23:59:59Z');if(isNaN(t)){toast('Некорректная дата, формат YYYY-MM-DD',1);return}exp=Math.floor(t/1000)}
+  var rd=parseInt(document.getElementById('rateDown').value)||0;
+  var ru=parseInt(document.getElementById('rateUp').value)||0;
+  var body='pubkey='+encodeURIComponent(pub)+'&limit_type='+lt+'&limit_bytes='+bytes+'&expires_at='+exp+'&rate_down='+rd+'&rate_up='+ru;
+  api('/api/limit',body).then(function(){closeModal();toast('Лимиты сохранены');refresh()}).catch(function(e){toast(e.message,1)})
 }
 function kv(k,v){return'<div class="kv"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>'}
 
