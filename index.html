@@ -117,6 +117,19 @@ textarea{width:100%;height:260px;background:#0d1117;border:1px solid var(--brd);
   </div>
 
   <div class="card">
+    <h2>Telegram-бот</h2>
+    <div class="flex">
+      <label class="dim"><input type="checkbox" id="botOn"> включить</label>
+      <input id="botToken" placeholder="Токен от @BotFather (пусто = оставить текущий)" style="flex:1;min-width:240px">
+      <input id="botChats" placeholder="Разрешённые chat_id через запятую" style="width:260px">
+      <button onclick="saveBot()">Сохранить</button>
+    </div>
+    <div class="dim" style="font-size:12px;margin-top:6px" id="botHint">
+      Узнать свой chat_id: напишите боту /start — он ответит вашим номером. Команды: /status /clients /add /block /unblock /del /limit /renew.
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Журнал действий</h2>
     <div id="log"></div>
   </div>
@@ -185,7 +198,18 @@ function doLogin(){
 }
 function logout(){fetch('api/logout',{method:'POST'}).finally(function(){location.reload()})}
 
-function startPoll(){loadNodes().then(refresh);setInterval(refresh,5000);setInterval(loadNodes,30000)}
+function loadBot(){
+  fetch('api/bot').then(function(r){return r.json()}).then(function(b){
+    document.getElementById('botOn').checked=!!b.enabled;
+    document.getElementById('botChats').value=b.chats||'';
+    document.getElementById('botToken').placeholder=b.has_token?('токен задан ('+b.token+') — введите новый, чтобы сменить'):'Токен от @BotFather';
+  }).catch(function(){})
+}
+function saveBot(){
+  var body='enabled='+(document.getElementById('botOn').checked?'1':'0')+'&token='+encodeURIComponent(document.getElementById('botToken').value.trim())+'&chats='+encodeURIComponent(document.getElementById('botChats').value.trim());
+  api('/api/bot/save',body).then(function(){document.getElementById('botToken').value='';toast('Настройки бота сохранены');loadBot()}).catch(function(e){toast(e.message,1)})
+}
+function startPoll(){loadNodes().then(refresh);loadBot();setInterval(refresh,5000);setInterval(loadNodes,30000)}
 function refresh(){
   fetch('api/status?'+np()).then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(s){if(s)render(s)})
 }

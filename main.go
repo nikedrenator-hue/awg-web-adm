@@ -10,12 +10,13 @@
 // nodes.json, backups внутри каталога ноды).
 //
 // Переменные окружения (для локальной ноды; удалённые ноды задаются в UI):
-//   AWGADM_CONTAINER   имя docker-контейнера с awg (пусто = авто; если не
-//                      найден — режим host)
-//   AWGADM_CONF        путь к awg0.conf: в контейнере или на хосте
-//   AWGADM_DIR         каталог панели, по умолчанию /opt/awg-admin
-//   AWGADM_ADDR        адрес прослушивания, по умолчанию :8443
-//   AWGADM_PUBLIC_IP   публичный IP локальной ноды для endpoint в конфигах
+//
+//	AWGADM_CONTAINER   имя docker-контейнера с awg (пусто = авто; если не
+//	                   найден — режим host)
+//	AWGADM_CONF        путь к awg0.conf: в контейнере или на хосте
+//	AWGADM_DIR         каталог панели, по умолчанию /opt/awg-admin
+//	AWGADM_ADDR        адрес прослушивания, по умолчанию :8443
+//	AWGADM_PUBLIC_IP   публичный IP локальной ноды для endpoint в конфигах
 package main
 
 import (
@@ -116,15 +117,15 @@ func runStdin(timeout time.Duration, stdin string, name string, args ...string) 
 // Node — один сервер AmneziaWG (локальный или доступный по SSH).
 type Node struct {
 	// конфигурация (хранится в nodes.json)
-	ID        string `json:"id"`         // короткое имя: local, fr1, ...
-	Title     string `json:"title"`      // человекочитаемое имя
-	SSH       string `json:"ssh"`        // "" = локально; иначе [user@]host[:port]
-	Container string `json:"container"`  // имя контейнера (режим docker)
-	Conf      string `json:"conf"`       // путь к awg0.conf (пусто = по умолчанию)
-	PublicIP  string `json:"public_ip"`  // override публичного IP
-	Mode      string `json:"mode"`       // docker|host (заполняется пробником)
+	ID        string `json:"id"`        // короткое имя: local, fr1, ...
+	Title     string `json:"title"`     // человекочитаемое имя
+	SSH       string `json:"ssh"`       // "" = локально; иначе [user@]host[:port]
+	Container string `json:"container"` // имя контейнера (режим docker)
+	Conf      string `json:"conf"`      // путь к awg0.conf (пусто = по умолчанию)
+	PublicIP  string `json:"public_ip"` // override публичного IP
+	Mode      string `json:"mode"`      // docker|host (заполняется пробником)
 
-	mu      sync.Mutex          // сериализует операции на ноде
+	mu      sync.Mutex         // сериализует операции на ноде
 	clients map[string]*Client // pubkey -> client
 
 	cacheMu sync.Mutex // кэш публичного ключа и IP (отдельно от mu!)
@@ -514,13 +515,13 @@ type Client struct {
 	Block   string `json:"block,omitempty"` // текст [Peer]-блока у заблокированного клиента
 
 	// лимиты трафика и срок (фаза 2)
-	LimitType   string `json:"limit_type,omitempty"`  // "", "month", "total"
-	LimitBytes  int64  `json:"limit_bytes,omitempty"` // 0 = без лимита объёма
-	ExpiresAt   int64  `json:"expires_at,omitempty"`  // unix ts, 0 = без срока
-	TotalBytes  int64  `json:"total_bytes"`           // rx+tx суммарно
-	MonthBytes  int64  `json:"month_bytes"`           // rx+tx за месяц
-	MonthKey    string `json:"month_key,omitempty"`   // "2006-01"
-	LimitBlocked bool  `json:"limit_blocked,omitempty"` // заблокирован автоматически из-за лимита
+	LimitType    string `json:"limit_type,omitempty"`    // "", "month", "total"
+	LimitBytes   int64  `json:"limit_bytes,omitempty"`   // 0 = без лимита объёма
+	ExpiresAt    int64  `json:"expires_at,omitempty"`    // unix ts, 0 = без срока
+	TotalBytes   int64  `json:"total_bytes"`             // rx+tx суммарно
+	MonthBytes   int64  `json:"month_bytes"`             // rx+tx за месяц
+	MonthKey     string `json:"month_key,omitempty"`     // "2006-01"
+	LimitBlocked bool   `json:"limit_blocked,omitempty"` // заблокирован автоматически из-за лимита
 
 	// лимиты скорости (фаза 6), Мбит/с, 0 = без лимита
 	RateDown int `json:"rate_down,omitempty"` // сервер -> клиент
@@ -1398,7 +1399,7 @@ func (n *Node) vpnLink(sc *serverConf, c *Client) string {
 	}
 	doc := map[string]any{
 		"format_version": 1, "description": n.ID, "hostName": host,
-		"containers":     []any{map[string]any{"container": "amnezia-awg2", "awg": awg}},
+		"containers":       []any{map[string]any{"container": "amnezia-awg2", "awg": awg}},
 		"defaultContainer": "amnezia-awg2",
 		"dns1":             "1.1.1.1",
 	}
@@ -1477,6 +1478,9 @@ func main() {
 		log.Printf("нода %s: режим %s, конфиг %s", n.ID, n.Mode, n.confPath())
 	}
 	saveNodes()
+	loadBotCfg()
+	go botLoop()
+	log.Printf("ноды загружены")
 
 	// первый запуск: генерируем случайный пароль администратора
 	if _, err := os.Stat(passFile); os.IsNotExist(err) {
@@ -1655,6 +1659,63 @@ func main() {
 		w.Header().Set("Content-Disposition", "attachment; filename=awg-clients-"+r.PostForm.Get("prefix")+".zip")
 		w.Write(data)
 		_ = created
+	})
+
+	mux.HandleFunc("/api/bot", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			writeJSON(w, 401, msgResult(fmt.Errorf("unauthorized")))
+			return
+		}
+		cfg := currentBotCfg()
+		masked := ""
+		if cfg.Token != "" {
+			if len(cfg.Token) > 8 {
+				masked = cfg.Token[:4] + "…" + cfg.Token[len(cfg.Token)-4:]
+			} else {
+				masked = "задан"
+			}
+		}
+		var chats []string
+		for _, c := range cfg.Chats {
+			chats = append(chats, strconv.FormatInt(c, 10))
+		}
+		writeJSON(w, 200, map[string]any{"enabled": cfg.Enabled, "token": masked, "has_token": cfg.Token != "", "chats": strings.Join(chats, ", ")})
+	})
+
+	mux.HandleFunc("/api/bot/save", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) || !sameOrigin(r) {
+			writeJSON(w, 403, msgResult(fmt.Errorf("forbidden")))
+			return
+		}
+		r.ParseForm()
+		cur := currentBotCfg()
+		if t := strings.TrimSpace(r.PostForm.Get("token")); t != "" {
+			cur.Token = t
+		}
+		cur.Enabled = r.PostForm.Get("enabled") == "1"
+		cur.Chats = nil
+		for _, s := range strings.Split(r.PostForm.Get("chats"), ",") {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			id, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				writeJSON(w, 400, msgResult(fmt.Errorf("chat_id должен быть числом: %q", s)))
+				return
+			}
+			cur.Chats = append(cur.Chats, id)
+		}
+		if cur.Enabled && (cur.Token == "" || len(cur.Chats) == 0) {
+			writeJSON(w, 400, msgResult(fmt.Errorf("для включения бота нужны токен и хотя бы один chat_id")))
+			return
+		}
+		if err := saveBotCfg(cur); err != nil {
+			writeJSON(w, 500, msgResult(err))
+			return
+		}
+		audit("настройки бота обновлены (вкл=%v, чатов=%d)", cur.Enabled, len(cur.Chats))
+		writeJSON(w, 200, map[string]string{"message": "настройки бота сохранены"})
 	})
 
 	mux.HandleFunc("/api/limit", func(w http.ResponseWriter, r *http.Request) {

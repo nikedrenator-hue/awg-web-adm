@@ -103,7 +103,10 @@ func (n *Node) accountOnce() (toBlock, toEnable []string, changed bool, shapeSig
 	}
 
 	var sb strings.Builder
-	type rc struct{ ip string; down, up int }
+	type rc struct {
+		ip       string
+		down, up int
+	}
 	var rates []rc
 	for _, c := range n.clients {
 		if (c.RateDown > 0 || c.RateUp > 0) && c.IP != "" {
@@ -198,7 +201,10 @@ func (n *Node) applyShaping() error {
 	sb.WriteString("tc qdisc del dev " + iface + " ingress 2>/dev/null || true; ")
 
 	n.mu.Lock()
-	type entry struct{ ip string; down, up int }
+	type entry struct {
+		ip       string
+		down, up int
+	}
 	var ents []entry
 	for _, c := range n.clients {
 		if (c.RateDown > 0 || c.RateUp > 0) && c.IP != "" {
