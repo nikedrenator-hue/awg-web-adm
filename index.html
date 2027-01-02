@@ -323,8 +323,16 @@ function closeModal(){document.getElementById('modal').style.display='none'}
 function renderQR(el,text){
   el.innerHTML='';
   if(!text)return;
-  try{ new QRCode(el,{text:text,width:190,height:190,correctLevel:QRCode.CorrectLevel.M}); }
-  catch(e){ el.innerHTML='<span class="dim">QR недоступен</span>'; }
+  try{
+    var qr=qrcode(0,'M');
+    qr.addData(text,'Byte');
+    qr.make();
+    var m=qr.getModuleCount();
+    var cell=Math.max(2,Math.floor(240/m));
+    el.innerHTML='<img alt="QR" src="'+qr.createDataURL(cell,4)+'" style="display:block">';
+  }catch(e){
+    el.innerHTML='<div style="color:#111;font-size:12px">QR ошибка: '+esc(e.message)+'</div>';
+  }
 }
 function vpnRow(vpn){
   if(!vpn)return'';
