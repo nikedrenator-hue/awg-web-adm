@@ -204,5 +204,5 @@ if [ "$WITH_PANEL" = "1" ]; then
     curl -fsSL https://github.com/nikedrenator-hue/awg-web-adm/releases/latest/download/install.sh -o install.sh
     chmod +x install.sh
     ./install.sh ./awg-admin
-    echo "Ссылка на панель: https://$PUBLIC_IP:8443$(cat /opt/awg-admin/data/secret_path)/"
+    echo "Ссылка на панель: https://$PUBLIC_IP:8443/$(cat /opt/awg-admin/data/secret_path | tr -d '/')/"
 fi
