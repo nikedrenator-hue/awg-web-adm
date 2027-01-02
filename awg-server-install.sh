@@ -110,9 +110,9 @@ EOF
 docker build -t awg-server-local "$BUILD_DIR"
 
 echo "== 3. конфигурация сервера (ключи и обфускация) =="
-GEN_PRIV=$(docker run --rm awg-server-local awg genkey)
-GEN_PUB=$(echo "$GEN_PRIV" | docker run --rm -i awg-server-local awg pubkey)
-GEN_PSK=$(docker run --rm awg-server-local awg genpsk)
+GEN_PRIV=$(docker run --rm --entrypoint awg awg-server-local genkey)
+GEN_PUB=$(echo "$GEN_PRIV" | docker run --rm -i --entrypoint awg awg-server-local pubkey)
+GEN_PSK=$(docker run --rm --entrypoint awg awg-server-local genpsk)
 
 # параметры обфускации AWG 1.5 (одиночные magic-числа — совместимо со всеми клиентами)
 Jc=$((RANDOM % 6 + 4))
