@@ -78,12 +78,20 @@ EOF
     ssh_port=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2; exit}')
     ssh_port="${ssh_port:-22}"
 
-    # UDP-порт awg: из конфига туннеля (контейнер или хост)
+    # UDP-порт awg: из конфига туннеля (контейнер — ищем сами, если не задан — или хост)
     local awg_port=""
     local conf="${AWGADM_CONF:-/etc/amneziawg/awg0.conf}"
-    if [ -n "${AWGADM_CONTAINER:-}" ]; then
-        awg_port=$(docker exec "$AWGADM_CONTAINER" grep -m1 '^ListenPort' "$conf" 2>/dev/null | awk -F= '{print $2}' | tr -d ' \r')
-    elif [ -f "$conf" ]; then
+    if command -v docker >/dev/null 2>&1; then
+        local cname="${AWGADM_CONTAINER:-}"
+        if [ -z "$cname" ]; then
+            cname=$(docker ps --format '{{.Names}}' | grep -iE 'awg' | head -1)
+        fi
+        if [ -n "$cname" ]; then
+            local cconf="${AWGADM_CONF:-/opt/amnezia/awg/awg0.conf}"
+            awg_port=$(docker exec "$cname" grep -m1 '^ListenPort' "$cconf" 2>/dev/null | awk -F= '{print $2}' | tr -d ' \r')
+        fi
+    fi
+    if [ -z "$awg_port" ] && [ -f "$conf" ]; then
         awg_port=$(grep -m1 '^ListenPort' "$conf" 2>/dev/null | awk -F= '{print $2}' | tr -d ' \r')
     fi
 

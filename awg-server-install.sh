@@ -27,14 +27,14 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 # порт по умолчанию: случайный свободный UDP
+CONT="${AWG_CONTAINER_NAME:-amnezia-awg2}"
+IMAGE="${AWG_IMAGE_NAME:-awg-server-local}"
 if [ -z "$PORT" ]; then
     for i in $(seq 1 30); do
         P=$((RANDOM % 15000 + 40000))
         if ! ss -ulnp 2>/dev/null | grep -q ":${P} "; then PORT="$P"; break; fi
     done
     PORT="${PORT:-43096}"
-CONT="${AWG_CONTAINER_NAME:-amnezia-awg2}"
-IMAGE="${AWG_IMAGE_NAME:-awg-server-local}"
 fi
 
 echo "== 1. docker и утилиты =="
