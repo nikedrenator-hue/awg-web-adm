@@ -43,6 +43,24 @@
 
 ## Установка
 
+### Вариант A — с GitHub Releases, без git и Go на сервере
+
+На сервере (root, Ubuntu/Debian), нужен `curl` и установленный AmneziaWG
+(контейнер `amnezia-awg2` или amneziawg-tools):
+
+```bash
+curl -fsSL https://github.com/nikedrenator-hue/awg-web-adm/releases/latest/download/awg-admin-linux-amd64 -o awg-admin
+curl -fsSL https://github.com/nikedrenator-hue/awg-web-adm/releases/latest/download/install.sh -o install.sh
+chmod +x install.sh
+./install.sh ./awg-admin
+```
+
+Флаг `--harden` (для нового сервера): добавь его вторым аргументом —
+`./install.sh --harden ./awg-admin`. После установки выведется секретная
+ссылка; если путь не виден, смотри: `cat /opt/awg-admin/data/secret_path`.
+
+### Вариант B — сборка из исходников
+
 ```bash
 # 1a. вариант из исходников: клонировать репозиторий и собрать
 git clone https://github.com/nikedrenator-hue/awg-web-adm.git
