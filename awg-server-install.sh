@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # awg-server-install.sh — развёртывание сервера AmneziaWG (AWG2) в docker
 # без приложения Amnezia (официальный Dockerfile из amnezia-client),
-# совместимый с панелью awg-admin (контейнер amnezia-awg2, конфиг
+# совместимый с панелью awg-admin (контейнер ${CONT}, конфиг
 # /opt/amnezia/awg/awg0.conf).
 #
 # Использование (на сервере под root, Ubuntu/Debian):
@@ -33,6 +33,8 @@ if [ -z "$PORT" ]; then
         if ! ss -ulnp 2>/dev/null | grep -q ":${P} "; then PORT="$P"; break; fi
     done
     PORT="${PORT:-43096}"
+CONT="${AWG_CONTAINER_NAME:-amnezia-awg2}"
+IMAGE="${AWG_IMAGE_NAME:-awg-server-local}"
 fi
 
 echo "== 1. docker и утилиты =="
@@ -43,8 +45,8 @@ fi
 DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold curl openssl
 systemctl enable --now docker
 
-if docker ps -a --format '{{.Names}}' | grep -qx amnezia-awg2; then
-    echo "контейнер amnezia-awg2 уже существует на этом сервере — используй его или сначала останови." >&2
+if docker ps -a --format '{{.Names}}' | grep -qx ${CONT}; then
+    echo "контейнер ${CONT} уже существует на этом сервере — используй его или сначала останови." >&2
     exit 1
 fi
 
@@ -107,12 +109,12 @@ iptables -t nat -A POSTROUTING -s 10.8.1.0/24 -o eth1 -j MASQUERADE
 tail -f /dev/null
 EOF
 
-docker build -t awg-server-local "$BUILD_DIR"
+docker build -t ${IMAGE} "$BUILD_DIR"
 
 echo "== 3. конфигурация сервера (ключи и обфускация) =="
-GEN_PRIV=$(docker run --rm --entrypoint awg awg-server-local genkey)
-GEN_PUB=$(echo "$GEN_PRIV" | docker run --rm -i --entrypoint awg awg-server-local pubkey)
-GEN_PSK=$(docker run --rm --entrypoint awg awg-server-local genpsk)
+GEN_PRIV=$(docker run --rm --entrypoint awg ${IMAGE} genkey)
+GEN_PUB=$(echo "$GEN_PRIV" | docker run --rm -i --entrypoint awg ${IMAGE} pubkey)
+GEN_PSK=$(docker run --rm --entrypoint awg ${IMAGE} genpsk)
 
 # параметры обфускации AWG 1.5 (одиночные magic-числа — совместимо со всеми клиентами)
 Jc=$((RANDOM % 6 + 4))
@@ -151,8 +153,8 @@ H4 = $H4
 EOF
 )
 
-echo "== 4. запуск контейнера amnezia-awg2 =="
-docker rm -f amnezia-awg2 >/dev/null 2>&1 || true
+echo "== 4. запуск контейнера ${CONT} =="
+docker rm -f ${CONT} >/dev/null 2>&1 || true
 docker run -d \
     --log-driver none \
     --restart always \
@@ -162,25 +164,26 @@ docker run -d \
     -p "$PORT:$PORT/udp" \
     -v /lib/modules:/lib/modules \
     --sysctl="net.ipv4.conf.all.src_valid_mark=1" \
-    --name amnezia-awg2 \
-    awg-server-local
+    --name ${CONT} \
+    ${IMAGE}
 
 sleep 2
 mkdir -p /tmp/awg-init
 echo "$CONF" > /tmp/awg-init/awg0.conf
-docker cp /tmp/awg-init/awg0.conf amnezia-awg2:/opt/amnezia/awg/awg0.conf
-echo "$GEN_PRIV" | docker exec -i amnezia-awg2 sh -c 'cat > /opt/amnezia/awg/wireguard_server_private_key.key && chmod 600 /opt/amnezia/awg/wireguard_server_private_key.key'
-echo "$GEN_PUB" | docker exec -i amnezia-awg2 sh -c 'cat > /opt/amnezia/awg/wireguard_server_public_key.key'
-echo "$GEN_PSK" | docker exec -i amnezia-awg2 sh -c 'cat > /opt/amnezia/awg/wireguard_psk.key'
-docker exec amnezia-awg2 sh -c '[ -f /opt/amnezia/awg/clientsTable ] || echo "[]" > /opt/amnezia/awg/clientsTable'
+docker exec "$CONT" mkdir -p /opt/amnezia/awg
+docker cp /tmp/awg-init/awg0.conf "$CONT":/opt/amnezia/awg/awg0.conf
+echo "$GEN_PRIV" | docker exec -i ${CONT} sh -c 'cat > /opt/amnezia/awg/wireguard_server_private_key.key && chmod 600 /opt/amnezia/awg/wireguard_server_private_key.key'
+echo "$GEN_PUB" | docker exec -i ${CONT} sh -c 'cat > /opt/amnezia/awg/wireguard_server_public_key.key'
+echo "$GEN_PSK" | docker exec -i ${CONT} sh -c 'cat > /opt/amnezia/awg/wireguard_psk.key'
+docker exec ${CONT} sh -c '[ -f /opt/amnezia/awg/clientsTable ] || echo "[]" > /opt/amnezia/awg/clientsTable'
 
 # применяем через start.sh (поднимает интерфейс и правила NAT внутри контейнера)
-docker exec -d amnezia-awg2 sh -c 'awg-quick down /opt/amnezia/awg/awg0.conf 2>/dev/null; awg-quick up /opt/amnezia/awg/awg0.conf'
+docker exec -d ${CONT} sh -c 'awg-quick down /opt/amnezia/awg/awg0.conf 2>/dev/null; awg-quick up /opt/amnezia/awg/awg0.conf'
 sleep 3
 
-docker exec amnezia-awg2 awg show awg0 >/dev/null || {
+docker exec ${CONT} awg show awg0 >/dev/null || {
     echo "туннель не поднялся, диагностика:" >&2
-    docker exec amnezia-awg2 awg-quick up /opt/amnezia/awg/awg0.conf >&2 || true
+    docker exec ${CONT} awg-quick up /opt/amnezia/awg/awg0.conf >&2 || true
     exit 1
 }
 
@@ -188,7 +191,7 @@ PUBLIC_IP=$(curl -4 -s --max-time 5 ifconfig.me || echo "<IP сервера>")
 echo
 echo "======================================================"
 echo "AmneziaWG сервер поднят"
-echo "  контейнер: amnezia-awg2"
+echo "  контейнер: ${CONT}"
 echo "  порт:      $PORT/udp"
 echo "  endpoint:  $PUBLIC_IP:$PORT"
 echo "  pubkey:    $GEN_PUB"
